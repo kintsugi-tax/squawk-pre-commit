@@ -149,3 +149,9 @@ def test_unknown_separator_name_falls_back_to_legacy_split(repo):
 def test_here_interpolation_in_version_locations(repo):
     _write_locations(repo, ["one dir"], "path_separator = :\n", "%(here)s/one dir")
     assert find_migrations_paths() == [Path("one dir")]
+
+
+def test_missing_version_location_warns_and_is_dropped(repo, capsys):
+    _write_locations(repo, ["one"], "path_separator = :\n", "one:typo")
+    assert find_migrations_paths() == [Path("one")]
+    assert "ignoring version_locations entry 'typo'" in capsys.readouterr().err

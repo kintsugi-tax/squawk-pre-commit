@@ -90,7 +90,16 @@ def find_migrations_paths() -> list[Path]:
     if config is None:
         return []
 
-    locations = [path for path in _version_locations(config) if path.is_dir()]
+    locations: list[Path] = []
+    for path in _version_locations(config):
+        if path.is_dir():
+            locations.append(path)
+        else:
+            # A silent drop would hide a typo and lint the wrong directory.
+            print(
+                f"squawk-alembic: ignoring version_locations entry {str(path)!r}: not a directory",
+                file=sys.stderr,
+            )
     if locations:
         return locations
 
