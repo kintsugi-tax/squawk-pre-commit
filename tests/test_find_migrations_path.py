@@ -56,3 +56,11 @@ def test_versions_dir_missing(repo):
     (repo / "migrations").mkdir()
     (repo / "alembic.ini").write_text("[alembic]\nscript_location = ./migrations\n")
     assert find_migrations_path() is None
+
+
+def test_here_interpolation(repo):
+    (repo / "alembic" / "versions").mkdir(parents=True)
+    (repo / "alembic.ini").write_text("[alembic]\nscript_location = %(here)s/alembic\n")
+    result = find_migrations_path()
+    assert result is not None
+    assert result.resolve() == (repo / "alembic" / "versions").resolve()

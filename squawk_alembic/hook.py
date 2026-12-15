@@ -20,7 +20,9 @@ def find_migrations_path() -> Path | None:
     if not config_path.exists():
         return None
 
-    config = ConfigParser()
+    # Alembic defines %(here)s as the directory holding the config file. The
+    # path stays relative so it compares with the relative filenames pre-commit passes.
+    config = ConfigParser(defaults={"here": config_path.parent.as_posix()})
     config.read(config_path)
 
     try:

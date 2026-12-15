@@ -583,3 +583,27 @@ def test_non_origin_branch_no_fetch_attempted(mock_run, repo, capsys, monkeypatc
     assert mock_run.call_count == 1
     captured = capsys.readouterr()
     assert "not found in git" in captured.err
+
+
+@patch("subprocess.run")
+def test_here_script_location_is_linted(mock_run, repo, monkeypatch):
+    (repo / "alembic.ini").write_text(
+        "[alembic]\nscript_location = %(here)s/migrations\n"
+    )
+    path = write_migration(
+        repo,
+        "019_here.py",
+        """
+        revision = 'here01'
+        down_revision = 'prev001'
+
+        from alembic import op
+
+        def upgrade():
+            op.execute("CREATE TABLE foo (id int)")
+        """,
+    )
+    mock_run.side_effect = fake_subprocess()
+    monkeypatch.setattr(sys, "argv", ["squawk-alembic", path])
+    assert main() == 0
+    assert mock_run.call_count == 2
