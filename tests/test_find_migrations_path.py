@@ -1,6 +1,7 @@
 """Tests for alembic.ini auto-detection."""
 
 import os
+import sys
 from pathlib import Path
 
 from pytest import fixture
@@ -164,37 +165,67 @@ def test_version_locations_set_but_all_missing_does_not_fall_back(repo, capsys):
     assert "ignoring version_locations entry 'typo'" in capsys.readouterr().err
 
 
-def test_package_resource_version_location_is_resolved(repo, monkeypatch):
-    package_dir = repo / "libs" / "versionedpkg"
-    (package_dir / "versions").mkdir(parents=True)
+def _make_package(repo, monkeypatch, name, with_versions):
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    package_dir = repo / "libs" / name
+    package_dir.mkdir(parents=True)
     (package_dir / "__init__.py").write_text("")
-    monkeypatch.syspath_prepend(str(repo / "libs"))
-    _write_locations(repo, ["one"], "path_separator = ;\n", "one;versionedpkg:versions")
+    if with_versions:
+        (package_dir / "versions").mkdir()
+    return package_dir
+
+
+def test_package_resource_found_through_prepend_sys_path(repo, monkeypatch):
+    package_dir = _make_package(repo, monkeypatch, "versionedpkg", True)
+    _write_locations(
+        repo,
+        ["one"],
+        "path_separator = ;\nprepend_sys_path = libs\n",
+        "one;versionedpkg:versions",
+    )
+    original = sys.path[:]
     assert find_migrations_paths() == [
         Path("one"),
         (package_dir / "versions").resolve(),
     ]
+    assert sys.path == original
+
+
+def test_package_resource_without_prepend_sys_path_is_dropped(
+    repo, monkeypatch, capsys
+):
+    _make_package(repo, monkeypatch, "hiddenpkg", True)
+    (repo / "migrations" / "versions").mkdir(parents=True)
+    _write_locations(repo, [], "", "hiddenpkg:versions")
+    assert find_migrations_paths() == []
+    assert "ignoring version_locations entry 'hiddenpkg:versions'" in (
+        capsys.readouterr().err
+    )
 
 
 def test_package_resource_pointing_at_a_missing_directory_is_dropped(
     repo, monkeypatch, capsys
 ):
-    package_dir = repo / "libs" / "emptypkg"
-    package_dir.mkdir(parents=True)
-    (package_dir / "__init__.py").write_text("")
-    monkeypatch.syspath_prepend(str(repo / "libs"))
-    _write_locations(repo, [], "", "emptypkg:versions")
+    _make_package(repo, monkeypatch, "emptypkg", False)
+    (repo / "migrations" / "versions").mkdir(parents=True)
+    _write_locations(repo, [], "prepend_sys_path = libs\n", "emptypkg:versions")
     assert find_migrations_paths() == []
-    assert (
-        "ignoring version_locations entry 'emptypkg:versions'"
-        in capsys.readouterr().err
+    assert "ignoring version_locations entry 'emptypkg:versions'" in (
+        capsys.readouterr().err
     )
 
 
 def test_package_resource_for_an_unimportable_package_is_dropped(repo, capsys):
+    (repo / "migrations" / "versions").mkdir(parents=True)
     _write_locations(repo, [], "", "nosuchpkg_xyz:versions")
     assert find_migrations_paths() == []
-    assert (
-        "ignoring version_locations entry 'nosuchpkg_xyz:versions'"
-        in capsys.readouterr().err
+    assert "ignoring version_locations entry 'nosuchpkg_xyz:versions'" in (
+        capsys.readouterr().err
     )
+
+
+def test_package_resource_with_empty_package_name_is_dropped(repo, capsys):
+    (repo / "migrations" / "versions").mkdir(parents=True)
+    _write_locations(repo, [], "", ":versions")
+    assert find_migrations_paths() == []
+    assert "ignoring version_locations entry ':versions'" in capsys.readouterr().err

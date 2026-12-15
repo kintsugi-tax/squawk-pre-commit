@@ -81,19 +81,49 @@ def _version_locations(config: ConfigParser) -> list[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
-def _resolve_location(raw: str) -> Path:
-    """Turn one version_locations entry into a path, as Alembic does.
+# Alembic splits an unconfigured prepend_sys_path on commas, spaces and colons.
+_LEGACY_SYS_PATH_SPLIT = re.compile(r", *|(?: +)|:")
 
-    Alembic reads a non-absolute entry that contains a colon as a package
-    resource (`mypkg:versions`), not as a directory. It is not a public API
-    that this hook can depend on, so this mirrors alembic.util.pyfiles.
+
+def _prepend_sys_path(config: ConfigParser) -> list[str]:
+    """Return the prepend_sys_path entries, split the way Alembic splits them.
+
+    Alembic reads only path_separator here, not version_path_separator.
+    """
+    try:
+        raw = config.get("alembic", "prepend_sys_path")
+    except (NoSectionError, NoOptionError):
+        return []
+
+    separator_name = (
+        config.get("alembic", "path_separator")
+        if config.has_option("alembic", "path_separator")
+        else None
+    )
+    separator = _PATH_SEPARATORS.get(separator_name) if separator_name else None
+    if separator is None:
+        parts = _LEGACY_SYS_PATH_SPLIT.split(raw)
+    else:
+        parts = [part.strip() for part in raw.split(separator)]
+    return [part for part in parts if part]
+
+
+def _resolve_location(raw: str) -> Path:
+    """Turn one version_locations entry into a path.
+
+    Alembic reads a non-absolute entry with a colon as a package resource,
+    such as `mypkg:versions`. Its coerce_resource_to_filename helper is not
+    public API, so this mirrors it. It uses importlib.resources.files, which
+    avoids importing alembic and the temporary directory that as_file makes.
+    A zipped package gives a path that is not a directory, so the caller
+    warns and skips it. So does a package that cannot be imported.
     """
     if not os.path.isabs(raw) and ":" in raw:
         package, *parts = raw.split(":")
         try:
             return Path(str(resources.files(package).joinpath(*parts)))
-        except (ModuleNotFoundError, TypeError):
-            # An unimportable package cannot be a directory; the caller warns.
+        except (ImportError, ValueError):
+            # ValueError covers an empty package name such as ":versions".
             return Path(raw)
     return Path(raw.removeprefix("./"))
 
@@ -114,9 +144,17 @@ def find_migrations_paths() -> list[Path]:
         default = find_migrations_path()
         return [default] if default else []
 
+    # pre-commit runs this hook in an isolated venv, so a package that
+    # Alembic finds through prepend_sys_path is not importable without this.
+    original_sys_path = sys.path[:]
+    sys.path[:0] = _prepend_sys_path(config)
+    try:
+        resolved = [(raw, _resolve_location(raw)) for raw in raw_locations]
+    finally:
+        sys.path[:] = original_sys_path
+
     locations: list[Path] = []
-    for raw in raw_locations:
-        path = _resolve_location(raw)
+    for raw, path in resolved:
         if path.is_dir():
             locations.append(path)
         else:

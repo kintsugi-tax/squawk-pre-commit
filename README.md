@@ -16,7 +16,7 @@ repos:
           - id: squawk-alembic
 ```
 
-No additional configuration is required. The hook auto-detects your migrations directory by reading `script_location` and `version_locations` from `alembic.ini`. The consumer's `alembic` must be available on PATH (the hook calls it via subprocess).
+No additional configuration is required. The hook auto-detects your migrations directory by reading `script_location` and `version_locations` from `alembic.ini`. A `version_locations` entry can be a package resource such as `mypkg:versions`. The package must be importable, either from the hook's environment or through `prepend_sys_path` in `alembic.ini`. As in Alembic, `path_separator = :` cannot be combined with `pkg:dir` entries. The consumer's `alembic` must be available on PATH (the hook calls it via subprocess).
 
 ### Pinning the squawk version
 
