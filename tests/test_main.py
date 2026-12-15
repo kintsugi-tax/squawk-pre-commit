@@ -607,3 +607,17 @@ def test_here_script_location_is_linted(mock_run, repo, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["squawk-alembic", path])
     assert main() == 0
     assert mock_run.call_count == 2
+
+
+@patch("subprocess.run")
+def test_version_locations_file_is_linted(mock_run, repo, monkeypatch):
+    (repo / "alembic.ini").write_text(
+        "[alembic]\nscript_location = migrations\nversion_locations = alt/versions\n"
+    )
+    separate = repo / "alt" / "versions"
+    separate.mkdir(parents=True)
+    (separate / "new.py").write_text("revision = 'alt001'\ndown_revision = 'prev001'\n")
+    mock_run.side_effect = fake_subprocess()
+    monkeypatch.setattr(sys, "argv", ["squawk-alembic", "alt/versions/new.py"])
+    assert main() == 0
+    assert mock_run.call_count == 2

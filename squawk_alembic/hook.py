@@ -14,8 +14,7 @@ from pathlib import Path
 _BRANCH_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/\-]*$")
 
 
-def find_migrations_path() -> Path | None:
-    """Auto-detect the alembic migrations versions directory from alembic.ini."""
+def _read_alembic_config() -> ConfigParser | None:
     config_path = Path("alembic.ini")
     if not config_path.exists():
         return None
@@ -24,6 +23,14 @@ def find_migrations_path() -> Path | None:
     # path stays relative so it compares with the relative filenames pre-commit passes.
     config = ConfigParser(defaults={"here": config_path.parent.as_posix()})
     config.read(config_path)
+    return config
+
+
+def find_migrations_path() -> Path | None:
+    """Auto-detect the alembic migrations versions directory from alembic.ini."""
+    config = _read_alembic_config()
+    if config is None:
+        return None
 
     try:
         script_location = config.get("alembic", "script_location")
@@ -37,6 +44,51 @@ def find_migrations_path() -> Path | None:
         return versions_path
 
     return None
+
+
+_PATH_SEPARATORS = {"space": " ", "newline": "\n", "os": os.pathsep, ":": ":", ";": ";"}
+
+# Alembic splits an unconfigured version_locations on commas and spaces.
+_LEGACY_LOCATION_SPLIT = re.compile(r", *|(?: +)")
+
+
+def _version_locations(config: ConfigParser) -> list[Path]:
+    try:
+        raw = config.get("alembic", "version_locations")
+    except (NoSectionError, NoOptionError):
+        return []
+
+    separator_name = None
+    for option in ("path_separator", "version_path_separator"):
+        if config.has_option("alembic", option):
+            separator_name = config.get("alembic", option)
+            break
+
+    separator = _PATH_SEPARATORS.get(separator_name) if separator_name else None
+    if separator is None:
+        parts = _LEGACY_LOCATION_SPLIT.split(raw.strip())
+    else:
+        parts = raw.split(separator)
+
+    return [Path(part.strip().removeprefix("./")) for part in parts if part.strip()]
+
+
+def find_migrations_paths() -> list[Path]:
+    """Return every directory Alembic reads revisions from.
+
+    Alembic ignores script_location/versions once version_locations is set, so
+    the two are alternatives, not a union.
+    """
+    config = _read_alembic_config()
+    if config is None:
+        return []
+
+    locations = [path for path in _version_locations(config) if path.is_dir()]
+    if locations:
+        return locations
+
+    default = find_migrations_path()
+    return [default] if default else []
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,14 +246,14 @@ class _SquawkNotFound(Exception):
     pass
 
 
-def _lint_file(filepath: str, migrations_path: Path, diff_branch: str | None) -> int:
+def _lint_file(
+    filepath: str, migrations_paths: list[Path], diff_branch: str | None
+) -> int:
     """Lint a single migration file. Returns 0 on success/skip, 1 on failure.
 
     Raises _SquawkNotFound if the squawk binary is missing.
     """
-    try:
-        Path(filepath).relative_to(migrations_path)
-    except ValueError:
+    if not any(Path(filepath).is_relative_to(path) for path in migrations_paths):
         return 0
 
     if diff_branch and file_exists_on_branch(filepath, diff_branch):
@@ -268,8 +320,8 @@ def main() -> int:
     if args.diff_branch and not validate_branch(args.diff_branch):
         return 1
 
-    migrations_path = find_migrations_path()
-    if not migrations_path:
+    migrations_paths = find_migrations_paths()
+    if not migrations_paths:
         print(
             "squawk-alembic: could not find alembic.ini or parse script_location",
             file=sys.stderr,
@@ -280,7 +332,7 @@ def main() -> int:
 
     for filepath in args.files:
         try:
-            result = _lint_file(filepath, migrations_path, args.diff_branch)
+            result = _lint_file(filepath, migrations_paths, args.diff_branch)
         except _SquawkNotFound:
             print(
                 "squawk-alembic: squawk not found. Install with: pip install squawk-cli",
