@@ -621,3 +621,52 @@ def test_version_locations_file_is_linted(mock_run, repo, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["squawk-alembic", "alt/versions/new.py"])
     assert main() == 0
     assert mock_run.call_count == 2
+
+
+@patch("subprocess.run")
+def test_absolute_path_into_relative_migrations_dir_is_linted(
+    mock_run, repo, monkeypatch
+):
+    path = write_migration(
+        repo,
+        "020_absolute.py",
+        """
+        revision = 'abs001'
+        down_revision = 'prev001'
+
+        from alembic import op
+
+        def upgrade():
+            op.execute("CREATE TABLE foo (id int)")
+        """,
+    )
+    mock_run.side_effect = fake_subprocess(git_exists_on_branch=True)
+    monkeypatch.setattr(sys, "argv", ["squawk-alembic", str(repo / path)])
+    assert main() == 0
+    assert mock_run.call_count == 2
+
+
+@patch("subprocess.run")
+def test_absolute_path_is_looked_up_on_diff_branch_by_relative_path(
+    mock_run, repo, monkeypatch
+):
+    path = write_migration(
+        repo,
+        "021_absolute_diff.py",
+        """
+        revision = 'abd001'
+        down_revision = 'prev001'
+
+        from alembic import op
+
+        def upgrade():
+            op.execute("CREATE TABLE foo (id int)")
+        """,
+    )
+    mock_run.side_effect = fake_subprocess(git_exists_on_branch=True)
+    monkeypatch.setattr(
+        sys, "argv", ["squawk-alembic", "--diff-branch", "main", str(repo / path)]
+    )
+    assert main() == 0
+    cat_file = mock_run.call_args_list[1][0][0]
+    assert cat_file == ["git", "cat-file", "-e", f"main:{path}"]

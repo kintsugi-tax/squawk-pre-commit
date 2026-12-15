@@ -253,10 +253,18 @@ def _lint_file(
 
     Raises _SquawkNotFound if the squawk binary is missing.
     """
-    if not any(Path(filepath).is_relative_to(path) for path in migrations_paths):
+    # Resolve both sides against the working directory so an absolute filename
+    # matches the relative migrations directory.
+    absolute_path = Path(os.path.abspath(filepath))
+    if not any(
+        absolute_path.is_relative_to(os.path.abspath(path)) for path in migrations_paths
+    ):
         return 0
 
-    if diff_branch and file_exists_on_branch(filepath, diff_branch):
+    # git reads "<branch>:<path>" relative to the repository root, so an absolute
+    # filename would never match and every migration would look new.
+    git_path = Path(os.path.relpath(filepath)).as_posix()
+    if diff_branch and file_exists_on_branch(git_path, diff_branch):
         return 0
 
     try:
