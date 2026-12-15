@@ -155,3 +155,46 @@ def test_missing_version_location_warns_and_is_dropped(repo, capsys):
     _write_locations(repo, ["one"], "path_separator = :\n", "one:typo")
     assert find_migrations_paths() == [Path("one")]
     assert "ignoring version_locations entry 'typo'" in capsys.readouterr().err
+
+
+def test_version_locations_set_but_all_missing_does_not_fall_back(repo, capsys):
+    (repo / "migrations" / "versions").mkdir(parents=True)
+    _write_locations(repo, [], "path_separator = :\n", "typo:other")
+    assert find_migrations_paths() == []
+    assert "ignoring version_locations entry 'typo'" in capsys.readouterr().err
+
+
+def test_package_resource_version_location_is_resolved(repo, monkeypatch):
+    package_dir = repo / "libs" / "versionedpkg"
+    (package_dir / "versions").mkdir(parents=True)
+    (package_dir / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(repo / "libs"))
+    _write_locations(repo, ["one"], "path_separator = ;\n", "one;versionedpkg:versions")
+    assert find_migrations_paths() == [
+        Path("one"),
+        (package_dir / "versions").resolve(),
+    ]
+
+
+def test_package_resource_pointing_at_a_missing_directory_is_dropped(
+    repo, monkeypatch, capsys
+):
+    package_dir = repo / "libs" / "emptypkg"
+    package_dir.mkdir(parents=True)
+    (package_dir / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(repo / "libs"))
+    _write_locations(repo, [], "", "emptypkg:versions")
+    assert find_migrations_paths() == []
+    assert (
+        "ignoring version_locations entry 'emptypkg:versions'"
+        in capsys.readouterr().err
+    )
+
+
+def test_package_resource_for_an_unimportable_package_is_dropped(repo, capsys):
+    _write_locations(repo, [], "", "nosuchpkg_xyz:versions")
+    assert find_migrations_paths() == []
+    assert (
+        "ignoring version_locations entry 'nosuchpkg_xyz:versions'"
+        in capsys.readouterr().err
+    )

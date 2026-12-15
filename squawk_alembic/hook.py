@@ -9,6 +9,7 @@ import sys
 import tempfile
 from configparser import ConfigParser, NoOptionError, NoSectionError
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 
 _BRANCH_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/\-]*$")
@@ -53,7 +54,7 @@ _PATH_SEPARATORS = {"space": " ", "newline": "\n", "os": os.pathsep, ":": ":", "
 _LEGACY_LOCATION_SPLIT = re.compile(r", *|(?: +)")
 
 
-def _version_locations(config: ConfigParser) -> list[Path]:
+def _version_locations(config: ConfigParser) -> list[str]:
     """Return the version_locations entries from the config, in order.
 
     path_separator wins over the older version_path_separator.
@@ -77,34 +78,54 @@ def _version_locations(config: ConfigParser) -> list[Path]:
     else:
         parts = raw.split(separator)
 
-    return [Path(part.strip().removeprefix("./")) for part in parts if part.strip()]
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _resolve_location(raw: str) -> Path:
+    """Turn one version_locations entry into a path, as Alembic does.
+
+    Alembic reads a non-absolute entry that contains a colon as a package
+    resource (`mypkg:versions`), not as a directory. It is not a public API
+    that this hook can depend on, so this mirrors alembic.util.pyfiles.
+    """
+    if not os.path.isabs(raw) and ":" in raw:
+        package, *parts = raw.split(":")
+        try:
+            return Path(str(resources.files(package).joinpath(*parts)))
+        except (ModuleNotFoundError, TypeError):
+            # An unimportable package cannot be a directory; the caller warns.
+            return Path(raw)
+    return Path(raw.removeprefix("./"))
 
 
 def find_migrations_paths() -> list[Path]:
     """Return every directory Alembic reads revisions from.
 
     Alembic ignores script_location/versions once version_locations is set, so
-    the two are alternatives, not a union.
+    the two are alternatives, not a union. A version_locations entry that is
+    not a directory is skipped with a warning and never replaced by the default.
     """
     config = _read_alembic_config()
     if config is None:
         return []
 
+    raw_locations = _version_locations(config)
+    if not raw_locations:
+        default = find_migrations_path()
+        return [default] if default else []
+
     locations: list[Path] = []
-    for path in _version_locations(config):
+    for raw in raw_locations:
+        path = _resolve_location(raw)
         if path.is_dir():
             locations.append(path)
         else:
             # A silent drop would hide a typo and lint the wrong directory.
             print(
-                f"squawk-alembic: ignoring version_locations entry {str(path)!r}: not a directory",
+                f"squawk-alembic: ignoring version_locations entry {raw!r}: not a directory",
                 file=sys.stderr,
             )
-    if locations:
-        return locations
-
-    default = find_migrations_path()
-    return [default] if default else []
+    return locations
 
 
 @dataclass(frozen=True, slots=True)

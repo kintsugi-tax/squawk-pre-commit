@@ -16,7 +16,7 @@ repos:
           - id: squawk-alembic
 ```
 
-No additional configuration is required. The hook auto-detects your migrations directory by reading `script_location` from `alembic.ini`. The consumer's `alembic` must be available on PATH (the hook calls it via subprocess).
+No additional configuration is required. The hook auto-detects your migrations directory by reading `script_location` and `version_locations` from `alembic.ini`. The consumer's `alembic` must be available on PATH (the hook calls it via subprocess).
 
 ### Pinning the squawk version
 
@@ -58,8 +58,8 @@ The value must be a ref that resolves locally via `git rev-parse --verify`. In C
 
 When pre-commit runs, the hook:
 
-1. Parses `alembic.ini` to find the migrations `versions/` directory
-2. Filters staged files to only those under that directory
+1. Parses `alembic.ini` to find the migrations directories: `version_locations` if set, otherwise `script_location`'s `versions/`
+2. Filters staged files to only those under those directories
 3. Runs `alembic upgrade --sql` to generate the complete DDL for each migration
 4. Pipes the generated SQL to squawk for linting
 
