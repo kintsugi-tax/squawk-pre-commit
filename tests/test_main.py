@@ -21,6 +21,7 @@ def test_no_alembic_ini(tmp_path, monkeypatch, capsys):
     assert main() == 1
     captured = capsys.readouterr()
     assert "could not find alembic.ini" in captured.err
+    assert "from script_location or version_locations" in captured.err
 
 
 def test_file_outside_migrations_skipped(repo, monkeypatch):

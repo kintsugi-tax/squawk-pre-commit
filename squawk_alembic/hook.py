@@ -362,7 +362,8 @@ def main() -> int:
     migrations_paths = find_migrations_paths()
     if not migrations_paths:
         print(
-            "squawk-alembic: could not find alembic.ini or parse script_location",
+            "squawk-alembic: could not find alembic.ini or a versions directory "
+            "from script_location or version_locations",
             file=sys.stderr,
         )
         return 1
