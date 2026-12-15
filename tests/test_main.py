@@ -1,10 +1,11 @@
 """Tests for the main hook entrypoint."""
 
 import os
+import subprocess
 import sys
 from unittest.mock import patch
 
-from squawk_alembic.hook import main
+from squawk_alembic.hook import main, validate_branch
 
 from .conftest import fake_subprocess, make_result, write_migration
 
@@ -523,11 +524,12 @@ def test_origin_branch_shallow_fetch_succeeds(mock_run, repo, monkeypatch):
         sys, "argv", ["squawk-alembic", "--diff-branch", "origin/main", path]
     )
     assert main() == 0
-    # git rev-parse (fail) + git fetch + git cat-file + alembic + squawk = 5 calls
-    assert mock_run.call_count == 5
+    # rev-parse (fail) + fetch + rev-parse (verify) + cat-file + alembic + squawk
+    assert mock_run.call_count == 6
     assert mock_run.call_args_list[0][0][0][0] == "git"
     assert "fetch" in mock_run.call_args_list[1][0][0]
-    assert "cat-file" in mock_run.call_args_list[2][0][0]
+    assert "rev-parse" in mock_run.call_args_list[2][0][0]
+    assert "cat-file" in mock_run.call_args_list[3][0][0]
 
 
 @patch("subprocess.run")
@@ -670,3 +672,81 @@ def test_absolute_path_is_looked_up_on_diff_branch_by_relative_path(
     assert main() == 0
     cat_file = mock_run.call_args_list[1][0][0]
     assert cat_file == ["git", "cat-file", "-e", f"main:{path}"]
+
+
+@patch("subprocess.run")
+def test_origin_branch_fetch_that_leaves_ref_unresolved_errors(
+    mock_run, repo, capsys, monkeypatch
+):
+    path = write_migration(
+        repo,
+        "022_fetch_head_only.py",
+        """
+        revision = 'fho001'
+        down_revision = 'prev001'
+
+        from alembic import op
+
+        def upgrade():
+            op.execute("CREATE TABLE foo (id int)")
+        """,
+    )
+    mock_run.side_effect = fake_subprocess(
+        git_branch_valid=False,
+        git_fetch_succeeds=True,
+        git_fetch_populates_ref=False,
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["squawk-alembic", "--diff-branch", "origin/main", path]
+    )
+    assert main() == 1
+    captured = capsys.readouterr()
+    assert "not found in git" in captured.err
+
+
+def test_single_branch_shallow_clone_gets_tracking_ref(tmp_path, monkeypatch):
+    def git(*args, cwd):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                *args,
+            ],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+        )
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git("init", "-b", "main", cwd=origin)
+    (origin / "a.txt").write_text("a")
+    git("add", "a.txt", cwd=origin)
+    git("commit", "-m", "main", cwd=origin)
+    git("checkout", "-b", "feature", cwd=origin)
+    (origin / "b.txt").write_text("b")
+    git("add", "b.txt", cwd=origin)
+    git("commit", "-m", "feature", cwd=origin)
+
+    clone = tmp_path / "clone"
+    git(
+        "clone",
+        "--depth=1",
+        "--single-branch",
+        "--branch=feature",
+        origin.as_uri(),
+        str(clone),
+        cwd=tmp_path,
+    )
+    monkeypatch.chdir(clone)
+
+    assert validate_branch("origin/main")
+    resolved = subprocess.run(
+        ["git", "rev-parse", "--verify", "origin/main"], capture_output=True
+    )
+    assert resolved.returncode == 0

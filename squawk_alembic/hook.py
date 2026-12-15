@@ -216,12 +216,25 @@ def validate_branch(branch: str) -> bool:
 
     if branch.startswith("origin/"):
         remote_branch = branch.removeprefix("origin/")
+        # A bare "git fetch origin <branch>" only writes FETCH_HEAD in a
+        # single-branch clone, so name the tracking ref to populate.
         fetch = subprocess.run(
-            ["git", "fetch", "origin", remote_branch, "--depth=1"],
+            [
+                "git",
+                "fetch",
+                "origin",
+                f"refs/heads/{remote_branch}:refs/remotes/{branch}",
+                "--depth=1",
+            ],
             capture_output=True,
         )
         if fetch.returncode == 0:
-            return True
+            verify = subprocess.run(
+                ["git", "rev-parse", "--verify", branch],
+                capture_output=True,
+            )
+            if verify.returncode == 0:
+                return True
 
     print(
         f"squawk-alembic: branch '{branch}' not found in git",
