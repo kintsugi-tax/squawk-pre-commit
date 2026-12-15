@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import importlib.util
 import os
 import re
 import subprocess
@@ -9,7 +10,6 @@ import sys
 import tempfile
 from configparser import ConfigParser, NoOptionError, NoSectionError
 from dataclasses import dataclass
-from importlib import resources
 from pathlib import Path
 
 _BRANCH_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/\-]*$")
@@ -113,18 +113,23 @@ def _resolve_location(raw: str) -> Path:
 
     Alembic reads a non-absolute entry with a colon as a package resource,
     such as `mypkg:versions`. Its coerce_resource_to_filename helper is not
-    public API, so this mirrors it. It uses importlib.resources.files, which
-    avoids importing alembic and the temporary directory that as_file makes.
-    A zipped package gives a path that is not a directory, so the caller
-    warns and skips it. So does a package that cannot be imported.
+    public API, so this mirrors it. This finds the directory without importing
+    the package, so the hook needs none of the consumer's dependencies.
+    A plain module, a zipped package, or a package missing from sys.path
+    gives a path that is not a directory. The caller warns and skips it.
     """
     if not os.path.isabs(raw) and ":" in raw:
         package, *parts = raw.split(":")
+        top_level, *subpackages = package.split(".")
         try:
-            return Path(str(resources.files(package).joinpath(*parts)))
-        except (ImportError, ValueError):
-            # ValueError covers an empty package name such as ":versions".
+            # A top-level name only: find_spec imports the parent of a dotted name.
+            spec = importlib.util.find_spec(top_level)
+        except ValueError:
+            # An empty name such as ":versions", or a module without a spec.
             return Path(raw)
+        if spec is None or not spec.submodule_search_locations:
+            return Path(raw)
+        return Path(next(iter(spec.submodule_search_locations)), *subpackages, *parts)
     return Path(raw.removeprefix("./"))
 
 

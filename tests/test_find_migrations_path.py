@@ -1,5 +1,6 @@
 """Tests for alembic.ini auto-detection."""
 
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -13,6 +14,8 @@ from squawk_alembic.hook import find_migrations_path, find_migrations_paths
 def repo(tmp_path, monkeypatch):
     """Set up a fake repo directory and chdir into it."""
     monkeypatch.chdir(tmp_path)
+    # A relative prepend_sys_path entry such as "libs" has a cached finder from an earlier test's cwd.
+    importlib.invalidate_caches()
     return tmp_path
 
 
@@ -229,3 +232,32 @@ def test_package_resource_with_empty_package_name_is_dropped(repo, capsys):
     _write_locations(repo, [], "", ":versions")
     assert find_migrations_paths() == []
     assert "ignoring version_locations entry ':versions'" in capsys.readouterr().err
+
+
+def test_package_resource_is_found_without_running_its_init(repo, monkeypatch):
+    package_dir = _make_package(repo, monkeypatch, "heavypkg", True)
+    (package_dir / "__init__.py").write_text(
+        "import definitely_not_installed_xyz\nraise RuntimeError('executed')\n"
+    )
+    _write_locations(repo, [], "prepend_sys_path = libs\n", "heavypkg:versions")
+    assert find_migrations_paths() == [(package_dir / "versions").resolve()]
+    assert "heavypkg" not in sys.modules
+
+
+def test_plain_module_package_resource_is_warned_and_skipped(repo, monkeypatch, capsys):
+    monkeypatch.delitem(sys.modules, "settingsmod", raising=False)
+    (repo / "libs").mkdir()
+    (repo / "libs" / "settingsmod.py").write_text("")
+    (repo / "migrations" / "versions").mkdir(parents=True)
+    _write_locations(repo, [], "prepend_sys_path = libs\n", "settingsmod:versions")
+    assert find_migrations_paths() == []
+    assert "ignoring version_locations entry 'settingsmod:versions'" in (
+        capsys.readouterr().err
+    )
+
+
+def test_dotted_package_resource_joins_subpackages(repo, monkeypatch):
+    package_dir = _make_package(repo, monkeypatch, "outerpkg", False)
+    (package_dir / "inner" / "versions").mkdir(parents=True)
+    _write_locations(repo, [], "prepend_sys_path = libs\n", "outerpkg.inner:versions")
+    assert find_migrations_paths() == [(package_dir / "inner" / "versions").resolve()]
