@@ -1,5 +1,6 @@
 """Tests for alembic.ini auto-detection."""
 
+import os
 from pathlib import Path
 
 from pytest import fixture
@@ -93,3 +94,58 @@ def test_version_locations_unset_falls_back_to_script_location(repo):
     (repo / "migrations" / "versions").mkdir(parents=True)
     (repo / "alembic.ini").write_text("[alembic]\nscript_location = migrations\n")
     assert find_migrations_paths() == [Path("migrations/versions")]
+
+
+def _write_locations(repo, names, ini_options, value):
+    for name in names:
+        (repo / name).mkdir()
+    (repo / "alembic.ini").write_text(
+        "[alembic]\nscript_location = migrations\n"
+        f"{ini_options}version_locations = {value}\n"
+    )
+
+
+def test_version_path_separator_alias(repo):
+    _write_locations(
+        repo, ["one dir", "two"], "version_path_separator = :\n", "one dir:two"
+    )
+    assert find_migrations_paths() == [Path("one dir"), Path("two")]
+
+
+def test_path_separator_wins_over_version_path_separator(repo):
+    _write_locations(
+        repo,
+        ["one dir", "two"],
+        "path_separator = ;\nversion_path_separator = :\n",
+        "one dir;two",
+    )
+    assert find_migrations_paths() == [Path("one dir"), Path("two")]
+
+
+def test_os_path_separator(repo):
+    _write_locations(
+        repo, ["one dir", "two"], "path_separator = os\n", f"one dir{os.pathsep}two"
+    )
+    assert find_migrations_paths() == [Path("one dir"), Path("two")]
+
+
+def test_semicolon_path_separator(repo):
+    _write_locations(repo, ["one dir", "two"], "path_separator = ;\n", "one dir;two")
+    assert find_migrations_paths() == [Path("one dir"), Path("two")]
+
+
+def test_newline_path_separator(repo):
+    _write_locations(
+        repo, ["one dir", "two"], "path_separator = newline\n", "\n    one dir\n    two"
+    )
+    assert find_migrations_paths() == [Path("one dir"), Path("two")]
+
+
+def test_unknown_separator_name_falls_back_to_legacy_split(repo):
+    _write_locations(repo, ["one", "two"], "path_separator = bogus\n", "one, two")
+    assert find_migrations_paths() == [Path("one"), Path("two")]
+
+
+def test_here_interpolation_in_version_locations(repo):
+    _write_locations(repo, ["one dir"], "path_separator = :\n", "%(here)s/one dir")
+    assert find_migrations_paths() == [Path("one dir")]
