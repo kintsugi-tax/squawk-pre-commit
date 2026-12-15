@@ -19,8 +19,8 @@ def _read_alembic_config() -> ConfigParser | None:
     if not config_path.exists():
         return None
 
-    # Alembic defines %(here)s as the directory holding the config file. The
-    # path stays relative so it compares with the relative filenames pre-commit passes.
+    # Alembic defines %(here)s as the directory holding the config file.
+    # find_migrations_path must keep returning a relative Path, and its tests assert that.
     config = ConfigParser(defaults={"here": config_path.parent.as_posix()})
     config.read(config_path)
     return config
@@ -46,6 +46,7 @@ def find_migrations_path() -> Path | None:
     return None
 
 
+# Keys are the option names Alembic accepts for path_separator.
 _PATH_SEPARATORS = {"space": " ", "newline": "\n", "os": os.pathsep, ":": ":", ";": ";"}
 
 # Alembic splits an unconfigured version_locations on commas and spaces.
@@ -53,6 +54,12 @@ _LEGACY_LOCATION_SPLIT = re.compile(r", *|(?: +)")
 
 
 def _version_locations(config: ConfigParser) -> list[Path]:
+    """Return the version_locations entries from the config, in order.
+
+    path_separator wins over the older version_path_separator.
+    With no separator, this mirrors Alembic's own comma-and-space split.
+    An unknown separator name falls back to that same split.
+    """
     try:
         raw = config.get("alembic", "version_locations")
     except (NoSectionError, NoOptionError):
@@ -276,6 +283,8 @@ def _lint_file(
 
     # git reads "<branch>:<path>" relative to the repository root, so an absolute
     # filename would never match and every migration would look new.
+    # The relative path agrees with that only when the hook runs from the repo
+    # root, where alembic.ini is expected.
     git_path = Path(os.path.relpath(filepath)).as_posix()
     if diff_branch and file_exists_on_branch(git_path, diff_branch):
         return 0
