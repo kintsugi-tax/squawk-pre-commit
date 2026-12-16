@@ -32,16 +32,24 @@ def fake_subprocess(
     git_exists_on_branch=False,
     git_branch_valid=True,
     git_fetch_succeeds=False,
+    git_fetch_populates_ref=True,
 ):
     """Return a side_effect function that dispatches based on the command."""
     alembic_res = alembic_result or make_result(stdout="CREATE TABLE foo (id int);\n")
     squawk_res = squawk_result or make_result()
 
+    fetched = []
+
     def side_effect(cmd, **kwargs):
         if cmd[0] == "git":
             if "rev-parse" in cmd:
-                return make_result(returncode=0 if git_branch_valid else 1)
+                ref_exists = git_branch_valid or (
+                    bool(fetched) and git_fetch_populates_ref
+                )
+                return make_result(returncode=0 if ref_exists else 1)
             if "fetch" in cmd:
+                if git_fetch_succeeds:
+                    fetched.append(cmd)
                 return make_result(returncode=0 if git_fetch_succeeds else 1)
             if "cat-file" in cmd:
                 return make_result(returncode=0 if git_exists_on_branch else 1)

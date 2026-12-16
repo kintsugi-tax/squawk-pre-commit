@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import importlib.util
 import os
 import re
 import subprocess
@@ -14,14 +15,23 @@ from pathlib import Path
 _BRANCH_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/\-]*$")
 
 
-def find_migrations_path() -> Path | None:
-    """Auto-detect the alembic migrations versions directory from alembic.ini."""
+def _read_alembic_config() -> ConfigParser | None:
     config_path = Path("alembic.ini")
     if not config_path.exists():
         return None
 
-    config = ConfigParser()
+    # Alembic defines %(here)s as the directory holding the config file.
+    # find_migrations_path must keep returning a relative Path, and its tests assert that.
+    config = ConfigParser(defaults={"here": config_path.parent.as_posix()})
     config.read(config_path)
+    return config
+
+
+def find_migrations_path() -> Path | None:
+    """Auto-detect the alembic migrations versions directory from alembic.ini."""
+    config = _read_alembic_config()
+    if config is None:
+        return None
 
     try:
         script_location = config.get("alembic", "script_location")
@@ -35,6 +45,141 @@ def find_migrations_path() -> Path | None:
         return versions_path
 
     return None
+
+
+# Keys are the option names Alembic accepts for path_separator.
+_PATH_SEPARATORS = {"space": " ", "newline": "\n", "os": os.pathsep, ":": ":", ";": ";"}
+
+# Alembic splits an unconfigured version_locations on commas and spaces.
+_LEGACY_LOCATION_SPLIT = re.compile(r", *|(?: +)")
+
+
+def _version_locations(config: ConfigParser) -> list[str]:
+    """Return the version_locations entries from the config, in order.
+
+    path_separator wins over the older version_path_separator.
+    With no separator, this mirrors Alembic's own comma-and-space split.
+    An unknown separator name falls back to that same split.
+    """
+    try:
+        raw = config.get("alembic", "version_locations")
+    except (NoSectionError, NoOptionError):
+        return []
+
+    separator_name = None
+    for option in ("path_separator", "version_path_separator"):
+        if config.has_option("alembic", option):
+            separator_name = config.get("alembic", option)
+            break
+
+    separator = _PATH_SEPARATORS.get(separator_name) if separator_name else None
+    if separator is None:
+        parts = _LEGACY_LOCATION_SPLIT.split(raw.strip())
+    else:
+        parts = raw.split(separator)
+
+    return [part.strip() for part in parts if part.strip()]
+
+
+# Alembic splits an unconfigured prepend_sys_path on commas, spaces and colons.
+_LEGACY_SYS_PATH_SPLIT = re.compile(r", *|(?: +)|:")
+
+
+def _prepend_sys_path(config: ConfigParser) -> list[str]:
+    """Return the prepend_sys_path entries, split the way Alembic splits them.
+
+    Alembic reads only path_separator here, not version_path_separator.
+    """
+    try:
+        raw = config.get("alembic", "prepend_sys_path")
+    except (NoSectionError, NoOptionError):
+        return []
+
+    separator_name = (
+        config.get("alembic", "path_separator")
+        if config.has_option("alembic", "path_separator")
+        else None
+    )
+    separator = _PATH_SEPARATORS.get(separator_name) if separator_name else None
+    if separator is None:
+        parts = _LEGACY_SYS_PATH_SPLIT.split(raw)
+    else:
+        parts = [part.strip() for part in raw.split(separator)]
+    return [part for part in parts if part]
+
+
+def _resolve_location(raw: str) -> Path:
+    """Turn one version_locations entry into a path.
+
+    Alembic reads a non-absolute entry with a colon as a package resource,
+    such as `mypkg:versions`. Its coerce_resource_to_filename helper is not
+    public API, so this mirrors it. This finds the directory without importing
+    the package, so the hook needs none of the consumer's dependencies.
+    A namespace package can span several directories, so this returns the
+    first candidate that is a directory. A plain module resolves next to its
+    file, as Alembic does on Python 3.12 and later. On 3.10 and 3.11 Alembic
+    raises for a plain module, and this hook is more lenient. A zipped package,
+    a module without a file, or a package missing from sys.path gives a path
+    that is not a directory. The caller warns and skips it.
+    """
+    if not os.path.isabs(raw) and ":" in raw:
+        package, *parts = raw.split(":")
+        top_level, *subpackages = package.split(".")
+        try:
+            # A top-level name only: find_spec imports the parent of a dotted name.
+            spec = importlib.util.find_spec(top_level)
+        except ValueError:
+            # An empty name such as ":versions", or a module without a spec.
+            return Path(raw)
+        if spec is None:
+            return Path(raw)
+        if spec.submodule_search_locations:
+            roots = [Path(root) for root in spec.submodule_search_locations]
+        elif spec.origin and spec.origin.endswith(".py"):
+            roots = [Path(spec.origin).parent]
+        else:
+            return Path(raw)
+        candidates = [Path(root, *subpackages, *parts) for root in roots]
+        return next((c for c in candidates if c.is_dir()), candidates[0])
+    return Path(raw.removeprefix("./"))
+
+
+def find_migrations_paths() -> list[Path]:
+    """Return every directory Alembic reads revisions from.
+
+    Alembic ignores script_location/versions once version_locations is set, so
+    the two are alternatives, not a union. A version_locations entry that is
+    not a directory is skipped with a warning and never replaced by the default.
+    """
+    config = _read_alembic_config()
+    if config is None:
+        return []
+
+    raw_locations = _version_locations(config)
+    if not raw_locations:
+        default = find_migrations_path()
+        return [default] if default else []
+
+    # pre-commit runs this hook in an isolated venv, so a package that
+    # Alembic finds through prepend_sys_path is not importable without this.
+    original_sys_path = sys.path[:]
+    sys.path[:0] = _prepend_sys_path(config)
+    try:
+        resolved = [(raw, _resolve_location(raw)) for raw in raw_locations]
+    finally:
+        sys.path[:] = original_sys_path
+
+    locations: list[Path] = []
+    for raw, path in resolved:
+        if path.is_dir():
+            locations.append(path)
+        else:
+            # A silent drop would hide a typo and lint the wrong directory.
+            print(
+                f"squawk-alembic: ignoring version_locations entry {raw!r}: not a directory",
+                file=sys.stderr,
+            )
+    return locations
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,12 +307,25 @@ def validate_branch(branch: str) -> bool:
 
     if branch.startswith("origin/"):
         remote_branch = branch.removeprefix("origin/")
+        # A bare "git fetch origin <branch>" only writes FETCH_HEAD in a
+        # single-branch clone, so name the tracking ref to populate.
         fetch = subprocess.run(
-            ["git", "fetch", "origin", remote_branch, "--depth=1"],
+            [
+                "git",
+                "fetch",
+                "origin",
+                f"refs/heads/{remote_branch}:refs/remotes/{branch}",
+                "--depth=1",
+            ],
             capture_output=True,
         )
         if fetch.returncode == 0:
-            return True
+            verify = subprocess.run(
+                ["git", "rev-parse", "--verify", branch],
+                capture_output=True,
+            )
+            if verify.returncode == 0:
+                return True
 
     print(
         f"squawk-alembic: branch '{branch}' not found in git",
@@ -192,17 +350,27 @@ class _SquawkNotFound(Exception):
     pass
 
 
-def _lint_file(filepath: str, migrations_path: Path, diff_branch: str | None) -> int:
+def _lint_file(
+    filepath: str, migrations_paths: list[Path], diff_branch: str | None
+) -> int:
     """Lint a single migration file. Returns 0 on success/skip, 1 on failure.
 
     Raises _SquawkNotFound if the squawk binary is missing.
     """
-    try:
-        Path(filepath).relative_to(migrations_path)
-    except ValueError:
+    # Resolve both sides against the working directory so an absolute filename
+    # matches the relative migrations directory.
+    absolute_path = Path(os.path.abspath(filepath))
+    if not any(
+        absolute_path.is_relative_to(os.path.abspath(path)) for path in migrations_paths
+    ):
         return 0
 
-    if diff_branch and file_exists_on_branch(filepath, diff_branch):
+    # git reads "<branch>:<path>" relative to the repository root, so an absolute
+    # filename would never match and every migration would look new.
+    # The relative path agrees with that only when the hook runs from the repo
+    # root, where alembic.ini is expected.
+    git_path = Path(os.path.relpath(filepath)).as_posix()
+    if diff_branch and file_exists_on_branch(git_path, diff_branch):
         return 0
 
     try:
@@ -266,10 +434,11 @@ def main() -> int:
     if args.diff_branch and not validate_branch(args.diff_branch):
         return 1
 
-    migrations_path = find_migrations_path()
-    if not migrations_path:
+    migrations_paths = find_migrations_paths()
+    if not migrations_paths:
         print(
-            "squawk-alembic: could not find alembic.ini or parse script_location",
+            "squawk-alembic: could not find alembic.ini or a versions directory "
+            "from script_location or version_locations",
             file=sys.stderr,
         )
         return 1
@@ -278,7 +447,7 @@ def main() -> int:
 
     for filepath in args.files:
         try:
-            result = _lint_file(filepath, migrations_path, args.diff_branch)
+            result = _lint_file(filepath, migrations_paths, args.diff_branch)
         except _SquawkNotFound:
             print(
                 "squawk-alembic: squawk not found. Install with: pip install squawk-cli",
