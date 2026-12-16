@@ -244,16 +244,27 @@ def test_package_resource_is_found_without_running_its_init(repo, monkeypatch):
     assert "heavypkg" not in sys.modules
 
 
-def test_plain_module_package_resource_is_warned_and_skipped(repo, monkeypatch, capsys):
+def test_plain_module_package_resource_resolves_next_to_the_file(repo, monkeypatch):
     monkeypatch.delitem(sys.modules, "settingsmod", raising=False)
-    (repo / "libs").mkdir()
+    (repo / "libs" / "versions").mkdir(parents=True)
     (repo / "libs" / "settingsmod.py").write_text("")
-    (repo / "migrations" / "versions").mkdir(parents=True)
     _write_locations(repo, [], "prepend_sys_path = libs\n", "settingsmod:versions")
+    assert find_migrations_paths() == [(repo / "libs" / "versions").resolve()]
+
+
+def test_module_without_a_file_is_warned_and_skipped(repo, capsys):
+    (repo / "migrations" / "versions").mkdir(parents=True)
+    _write_locations(repo, [], "", "sys:versions")
     assert find_migrations_paths() == []
-    assert "ignoring version_locations entry 'settingsmod:versions'" in (
-        capsys.readouterr().err
-    )
+    assert "ignoring version_locations entry 'sys:versions'" in capsys.readouterr().err
+
+
+def test_namespace_package_uses_the_directory_that_has_the_entry(repo, monkeypatch):
+    monkeypatch.delitem(sys.modules, "nspkg", raising=False)
+    (repo / "a" / "nspkg").mkdir(parents=True)
+    (repo / "b" / "nspkg" / "versions").mkdir(parents=True)
+    _write_locations(repo, [], "prepend_sys_path = a b\n", "nspkg:versions")
+    assert find_migrations_paths() == [(repo / "b" / "nspkg" / "versions").resolve()]
 
 
 def test_dotted_package_resource_joins_subpackages(repo, monkeypatch):

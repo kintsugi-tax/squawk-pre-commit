@@ -115,8 +115,12 @@ def _resolve_location(raw: str) -> Path:
     such as `mypkg:versions`. Its coerce_resource_to_filename helper is not
     public API, so this mirrors it. This finds the directory without importing
     the package, so the hook needs none of the consumer's dependencies.
-    A plain module, a zipped package, or a package missing from sys.path
-    gives a path that is not a directory. The caller warns and skips it.
+    A namespace package can span several directories, so this returns the
+    first candidate that is a directory. A plain module resolves next to its
+    file, as Alembic does on Python 3.12 and later. On 3.10 and 3.11 Alembic
+    raises for a plain module, and this hook is more lenient. A zipped package,
+    a module without a file, or a package missing from sys.path gives a path
+    that is not a directory. The caller warns and skips it.
     """
     if not os.path.isabs(raw) and ":" in raw:
         package, *parts = raw.split(":")
@@ -127,9 +131,16 @@ def _resolve_location(raw: str) -> Path:
         except ValueError:
             # An empty name such as ":versions", or a module without a spec.
             return Path(raw)
-        if spec is None or not spec.submodule_search_locations:
+        if spec is None:
             return Path(raw)
-        return Path(next(iter(spec.submodule_search_locations)), *subpackages, *parts)
+        if spec.submodule_search_locations:
+            roots = [Path(root) for root in spec.submodule_search_locations]
+        elif spec.origin and spec.origin.endswith(".py"):
+            roots = [Path(spec.origin).parent]
+        else:
+            return Path(raw)
+        candidates = [Path(root, *subpackages, *parts) for root in roots]
+        return next((c for c in candidates if c.is_dir()), candidates[0])
     return Path(raw.removeprefix("./"))
 
 
