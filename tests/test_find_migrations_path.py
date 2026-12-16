@@ -14,7 +14,10 @@ from squawk_alembic.hook import find_migrations_path, find_migrations_paths
 def repo(tmp_path, monkeypatch):
     """Set up a fake repo directory and chdir into it."""
     monkeypatch.chdir(tmp_path)
-    # A relative prepend_sys_path entry such as "libs" has a cached finder from an earlier test's cwd.
+    # Python 3.10 keeps a finder for a relative sys.path entry such as "libs"
+    # with the cwd of an earlier test, and invalidate_caches does not drop it.
+    for entry in [key for key in sys.path_importer_cache if not os.path.isabs(key)]:
+        monkeypatch.delitem(sys.path_importer_cache, entry)
     importlib.invalidate_caches()
     return tmp_path
 
